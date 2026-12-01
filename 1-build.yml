@@ -1,0 +1,183 @@
+name: build-apk
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Write project and build
+        run: |
+          set -e
+          mkdir -p .
+          cat > settings.gradle.kts <<'GETIT_EOF_0'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral(); maven("https://jitpack.io") } }
+          rootProject.name = "GetIt"
+          include(":app")
+          GETIT_EOF_0
+          mkdir -p .
+          cat > build.gradle.kts <<'GETIT_EOF_1'
+          plugins {
+            id("com.android.application") version "8.2.2" apply false
+            id("org.jetbrains.kotlin.android") version "1.9.22" apply false
+          }
+          GETIT_EOF_1
+          mkdir -p .
+          cat > gradle.properties <<'GETIT_EOF_2'
+          org.gradle.jvmargs=-Xmx640m -XX:MaxMetaspaceSize=384m
+          android.useAndroidX=true
+          kotlin.daemon.jvmargs=-Xmx512m
+          org.gradle.daemon=false
+          GETIT_EOF_2
+          mkdir -p app
+          cat > app/build.gradle.kts <<'GETIT_EOF_3'
+          plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
+          android {
+            namespace = "com.ali.getit"
+            compileSdk = 34
+            defaultConfig {
+              applicationId = "com.ali.getit"; minSdk = 24; targetSdk = 33
+              versionCode = 1; versionName = "1.0"
+              ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+            }
+            signingConfigs { create("rel") {
+              storeFile = file("../getit.jks"); storePassword = "getit123"; keyAlias = "getit"; keyPassword = "getit123" } }
+            buildTypes { release { isMinifyEnabled = false; signingConfig = signingConfigs.getByName("rel") } }
+            packaging { jniLibs { useLegacyPackaging = true } }
+            compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+            kotlinOptions { jvmTarget = "17" }
+          }
+          dependencies {
+            implementation("androidx.appcompat:appcompat:1.6.1")
+            implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
+            implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
+          }
+          GETIT_EOF_3
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'GETIT_EOF_4'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28"/>
+            <application android:label="GetIt" android:extractNativeLibs="true" android:usesCleartextTraffic="true" android:theme="@style/Theme.AppCompat.DayNight.NoActionBar">
+              <activity android:name=".Main" android:exported="true" android:windowSoftInputMode="adjustResize">
+                <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+                <intent-filter><action android:name="android.intent.action.SEND"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="text/plain"/></intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          GETIT_EOF_4
+          mkdir -p app/src/main/java/com/ali/getit
+          cat > app/src/main/java/com/ali/getit/Main.kt <<'GETIT_EOF_5'
+          package com.ali.getit
+
+          import android.content.*
+          import android.os.*
+          import android.provider.MediaStore
+          import android.view.Gravity
+          import android.widget.*
+          import androidx.appcompat.app.AppCompatActivity
+          import com.yausername.ffmpeg.FFmpeg
+          import com.yausername.youtubedl_android.YoutubeDL
+          import com.yausername.youtubedl_android.YoutubeDLRequest
+          import java.io.File
+
+          class Main : AppCompatActivity() {
+            lateinit var urlBox: EditText; lateinit var logView: TextView; lateinit var bar: ProgressBar
+            lateinit var btn: Button; lateinit var audio: CheckBox
+            var ready = false
+            val ui = Handler(Looper.getMainLooper())
+
+            override fun onCreate(b: Bundle?) {
+              super.onCreate(b)
+              val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40, 80, 40, 40) }
+              root.addView(TextView(this).apply { text = "GetIt"; textSize = 30f; gravity = Gravity.CENTER })
+              root.addView(TextView(this).apply { text = "TikTok (no watermark), YouTube, Instagram, Pinterest, Telegram, X, Facebook and 1000+ sites"; gravity = Gravity.CENTER; setPadding(0, 10, 0, 30) })
+              urlBox = EditText(this).apply { hint = "Paste link here"; setSingleLine(false); minLines = 2 }
+              root.addView(urlBox)
+              val row = LinearLayout(this)
+              row.addView(Button(this).apply { text = "Paste"; setOnClickListener {
+                val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                urlBox.setText(cm.primaryClip?.getItemAt(0)?.text ?: "") } })
+              audio = CheckBox(this).apply { text = "Audio only (MP3)" }
+              row.addView(audio)
+              root.addView(row)
+              btn = Button(this).apply { text = "Download"; isEnabled = false; setOnClickListener { start() } }
+              root.addView(btn)
+              bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100 }
+              root.addView(bar)
+              logView = TextView(this).apply { text = "Starting engine..." }
+              root.addView(ScrollView(this).apply { addView(logView) })
+              setContentView(root)
+              handleIntent(intent)
+              Thread {
+                try {
+                  YoutubeDL.getInstance().init(application)
+                  FFmpeg.getInstance().init(application)
+                  say("Engine ready. Updating yt-dlp...")
+                  try { YoutubeDL.getInstance().updateYoutubeDL(application, YoutubeDL.UpdateChannel.STABLE); say("Up to date.") } catch (e: Exception) { say("Update skipped (${e.message}). Using built-in version.") }
+                  ready = true; ui.post { btn.isEnabled = true }
+                } catch (e: Throwable) { say("Engine failed: $e") }
+              }.start()
+            }
+            override fun onNewIntent(i: Intent) { super.onNewIntent(i); handleIntent(i) }
+            fun handleIntent(i: Intent?) { if (i?.action == Intent.ACTION_SEND) i.getStringExtra(Intent.EXTRA_TEXT)?.let { urlBox.setText(it) } }
+            fun say(s: String) = ui.post { logView.text = s }
+
+            fun start() {
+              val text = urlBox.text.toString()
+              val url = Regex("https?://\\S+").find(text)?.value ?: run { say("No link found."); return }
+              btn.isEnabled = false; bar.progress = 0; say("Working...")
+              val wantAudio = audio.isChecked
+              Thread {
+                try {
+                  val dir = File(getExternalFilesDir(null), "dl").apply { deleteRecursively(); mkdirs() }
+                  val r = YoutubeDLRequest(url)
+                  r.addOption("-o", dir.absolutePath + "/%(title).80s.%(ext)s")
+                  r.addOption("--no-mtime"); r.addOption("--no-playlist")
+                  if (wantAudio) { r.addOption("-x"); r.addOption("--audio-format", "mp3") }
+                  else { r.addOption("-f", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b"); r.addOption("--merge-output-format", "mp4") }
+                  YoutubeDL.getInstance().execute(r, null) { p, _, line -> ui.post { bar.progress = p.toInt(); logView.text = line } }
+                  val files = dir.listFiles()?.filter { it.isFile } ?: emptyList()
+                  if (files.isEmpty()) { say("Nothing downloaded."); return@Thread }
+                  val saved = files.map { save(it) }
+                  say("Saved to Downloads/GetIt:\n" + saved.joinToString("\n"))
+                } catch (e: Throwable) { say("Failed: ${e.message}") }
+                ui.post { btn.isEnabled = true }
+              }.start()
+            }
+
+            fun save(f: File): String {
+              val mime = when (f.extension.lowercase()) { "mp3" -> "audio/mpeg"; "m4a" -> "audio/mp4"; "webm" -> "video/webm"; "mkv" -> "video/x-matroska"; else -> "video/mp4" }
+              if (Build.VERSION.SDK_INT >= 29) {
+                val v = ContentValues().apply {
+                  put(MediaStore.Downloads.DISPLAY_NAME, f.name); put(MediaStore.Downloads.MIME_TYPE, mime)
+                  put(MediaStore.Downloads.RELATIVE_PATH, "Download/GetIt") }
+                val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v)!!
+                contentResolver.openOutputStream(uri)!!.use { o -> f.inputStream().use { it.copyTo(o) } }
+              } else {
+                val d = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "GetIt").apply { mkdirs() }
+                f.copyTo(File(d, f.name), true)
+              }
+              f.delete(); return f.name
+            }
+          }
+          GETIT_EOF_5
+          keytool -genkeypair -keystore getit.jks -storepass getit123 -keypass getit123 -alias getit -keyalg RSA -keysize 2048 -validity 10000 -dname CN=GetIt
+          echo sdk.dir=$ANDROID_HOME > local.properties
+          curl -sL -o g.zip https://services.gradle.org/distributions/gradle-8.5-bin.zip && unzip -q g.zip
+          gradle-8.5/bin/gradle --no-daemon assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk GetIt-1.0.apk
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete v1.0 --repo $GITHUB_REPOSITORY --yes --cleanup-tag || true
+          gh release create v1.0 GetIt-1.0.apk --repo $GITHUB_REPOSITORY --title GetIt-1.0 --notes 'GetIt Android APK'
