@@ -1,0 +1,53 @@
+name: build-apk-v11
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build
+        run: |
+          set -e
+          mkdir -p app/src/main/java/com/ali/getit app/src/main/res/drawable
+          cat > settings.gradle.kts <<'EOF_0'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral(); maven("https://jitpack.io") } }
+          rootProject.name = "GetIt"
+          include(":app")
+          EOF_0
+          cat > build.gradle.kts <<'EOF_1'
+          plugins {
+            id("com.android.application") version "8.2.2" apply false
+            id("org.jetbrains.kotlin.android") version "1.9.22" apply false
+          }
+          EOF_1
+          cat > gradle.properties <<'EOF_2'
+          org.gradle.jvmargs=-Xmx640m -XX:MaxMetaspaceSize=384m
+          android.useAndroidX=true
+          kotlin.daemon.jvmargs=-Xmx512m
+          org.gradle.daemon=false
+          EOF_2
+          cp "$(ls | grep -E '(^|-)Main\.kt$' | head -1)" app/src/main/java/com/ali/getit/Main.kt
+          cp "$(ls | grep -E '(^|-)AndroidManifest\.xml$' | head -1)" app/src/main/AndroidManifest.xml
+          cp "$(ls | grep -E '(^|-)app_build\.gradle\.kts$' | head -1)" app/build.gradle.kts
+          cp "$(ls | grep -E '(^|-)ic\.xml$' | head -1)" app/src/main/res/drawable/ic.xml
+          cp "$(ls | grep -E '(^|-)getit\.jks$' | head -1)" getit.jks || true
+          echo sdk.dir=$ANDROID_HOME > local.properties
+          curl -sL -o g.zip https://services.gradle.org/distributions/gradle-8.5-bin.zip && unzip -q g.zip
+          gradle-8.5/bin/gradle --no-daemon assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk GetIt-1.1.apk
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete v1.1 --repo $GITHUB_REPOSITORY --yes --cleanup-tag || true
+          gh release create v1.1 GetIt-1.1.apk --repo $GITHUB_REPOSITORY --title GetIt-1.1 --notes 'GetIt 1.1 Arabic redesign'
